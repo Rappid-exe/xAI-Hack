@@ -3,16 +3,18 @@
 import { useState } from 'react';
 import type { NarrativeCluster, AnalyzedTweet } from '@/types';
 import { formatTimestamp, getCategoryLabel, getCategoryBadgeClass } from '@/lib/utils';
+import TimeRangeSelector, { TimeRangePreset } from '@/components/controls/TimeRangeSelector';
 
 interface LeftPanelProps {
     keywords: string[];
-    onAddKeyword: (keyword: string) => void;
+    onAddKeyword: (keyword: string, timeRange: TimeRangePreset) => void;
     onRemoveKeyword: (keyword: string) => void;
     narratives: NarrativeCluster[];
     selectedNarrative: NarrativeCluster | null;
     onSelectNarrative: (narrative: NarrativeCluster) => void;
     isLive: boolean;
     onToggleLive: () => void;
+    isLoading?: boolean;
 }
 
 export default function LeftPanel({
@@ -24,13 +26,15 @@ export default function LeftPanel({
     onSelectNarrative,
     isLive,
     onToggleLive,
+    isLoading = false,
 }: LeftPanelProps) {
     const [searchInput, setSearchInput] = useState('');
+    const [timeRange, setTimeRange] = useState<TimeRangePreset>('24h');
 
     const handleSubmit = (e: React.FormEvent) => {
         e.preventDefault();
-        if (searchInput.trim()) {
-            onAddKeyword(searchInput.trim());
+        if (searchInput.trim() && !isLoading) {
+            onAddKeyword(searchInput.trim(), timeRange);
             setSearchInput('');
         }
     };
@@ -51,15 +55,47 @@ export default function LeftPanel({
             </div>
 
             <div className="panel-content">
+                {/* Time Range Selector */}
+                <TimeRangeSelector
+                    value={timeRange}
+                    onChange={setTimeRange}
+                    disabled={isLoading}
+                />
+
                 {/* Search Input */}
                 <form onSubmit={handleSubmit} style={{ marginBottom: '16px' }}>
-                    <input
-                        type="text"
-                        className="search-input"
-                        placeholder="Track keyword or topic..."
-                        value={searchInput}
-                        onChange={(e) => setSearchInput(e.target.value)}
-                    />
+                    <div style={{ position: 'relative' }}>
+                        <input
+                            type="text"
+                            className="search-input"
+                            placeholder="Track keyword or topic..."
+                            value={searchInput}
+                            onChange={(e) => setSearchInput(e.target.value)}
+                            disabled={isLoading}
+                            style={{ paddingRight: '40px' }}
+                        />
+                        <button
+                            type="submit"
+                            disabled={!searchInput.trim() || isLoading}
+                            style={{
+                                position: 'absolute',
+                                right: '8px',
+                                top: '50%',
+                                transform: 'translateY(-50%)',
+                                background: searchInput.trim() && !isLoading ? 'var(--accent-primary)' : 'transparent',
+                                border: 'none',
+                                borderRadius: '6px',
+                                padding: '6px 10px',
+                                cursor: searchInput.trim() && !isLoading ? 'pointer' : 'not-allowed',
+                                color: searchInput.trim() && !isLoading ? 'white' : 'var(--text-muted)',
+                                fontSize: '11px',
+                                fontWeight: '600',
+                                transition: 'all 0.15s',
+                            }}
+                        >
+                            {isLoading ? '...' : 'GO'}
+                        </button>
+                    </div>
                 </form>
 
                 {/* Active Keywords */}

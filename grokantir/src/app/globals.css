@@ -459,3 +459,69 @@ body {
   animation: shimmer 1.5s infinite;
   border-radius: 4px;
 }
+
+/* ============================================
+   Timeline Playback Animations
+   ============================================ */
+
+@keyframes markerPop {
+  0% {
+    transform: scale(0);
+    opacity: 0;
+  }
+
+  50% {
+    transform: scale(1.5);
+    opacity: 1;
+  }
+
+  100% {
+    transform: scale(1);
+    opacity: 1;
+  }
+}
+
+@keyframes ripple {
+  0% {
+    transform: translate(-50%, -50%) scale(0);
+    opacity: 0.6;
+  }
+
+  100% {
+    transform: translate(-50%, -50%) scale(1);
+    opacity: 0;
+  }
+}
+
+@keyframes markerGlow {
+  0%,
+  100% {
+    box-shadow: 0 0 8px rgba(59, 130, 246, 0.4);
+  }
+
+  50% {
+    box-shadow: 0 0 20px rgba(59, 130, 246, 0.8);
+  }
+}
+
+.tweet-marker {
+  transition: all 0.3s ease;
+}
+
+.tweet-marker:hover {
+  transform: scale(1.5);
+  z-index: 100 !important;
+}
+
+.tweet-marker-new {
+  animation: markerPop 0.5s ease-out, markerGlow 1s ease-in-out infinite;
+}
+
+/* Timeline Playback Controls */
+.timeline-playback {
+  user-select: none;
+}
+
+.timeline-track {
+  touch-action: none;
+}

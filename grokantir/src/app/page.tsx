@@ -1,74 +1,42 @@
 'use client';
 
-import { useState, useCallback } from 'react';
+import { useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import LeftPanel from '@/components/layout/LeftPanel';
 import CenterView from '@/components/layout/CenterView';
 import RightPane from '@/components/layout/RightPane';
-import type { NarrativeCluster, AnalyzedTweet, MapMarker, DashboardState } from '@/types';
+import type { NarrativeCluster, AnalyzedTweet, MapMarker, DashboardState, Tweet } from '@/types';
+import type { ClaimExtractionResult, EntityExtractionResult, NarrativeComparisonResult } from '@/lib/grok';
 
-// Sample data for demonstration (will be replaced with real Grok API calls)
-const SAMPLE_NARRATIVES: NarrativeCluster[] = [
-  {
-    id: '1',
-    summary: 'Reports of major infrastructure disruption affecting transportation networks in eastern region. Multiple eyewitness accounts corroborate power outages.',
-    category: 'breaking_news',
-    tweetCount: 847,
-    tweets: [],
-    sentiment: 3,
-    reliability: 'medium',
-    timeRange: {
-      start: new Date(Date.now() - 1800000).toISOString(),
-      end: new Date().toISOString(),
-    },
-    location: { lat: 50.4501, lng: 30.5234, accuracy: 'region' },
-    entities: [
-      { name: 'Eastern Grid Authority', type: 'organization', mentions: 45 },
-      { name: 'Transport Ministry', type: 'organization', mentions: 23 },
-      { name: 'Kyiv', type: 'location', mentions: 156 },
-    ],
-  },
-  {
-    id: '2',
-    summary: 'Official government statement addresses economic policy changes. Finance Minister announces new measures effective next quarter.',
-    category: 'official_statement',
-    tweetCount: 423,
-    tweets: [],
-    sentiment: 5,
-    reliability: 'high',
-    timeRange: {
-      start: new Date(Date.now() - 3600000).toISOString(),
-      end: new Date().toISOString(),
-    },
-    entities: [
-      { name: 'Finance Minister', type: 'person', mentions: 89 },
-      { name: 'Central Bank', type: 'organization', mentions: 34 },
-    ],
-  },
-  {
-    id: '3',
-    summary: 'Unverified claims circulating about diplomatic negotiations. Sources remain anonymous, details are vague.',
-    category: 'speculation',
-    tweetCount: 1250,
-    tweets: [],
-    sentiment: 4,
-    reliability: 'low',
-    timeRange: {
-      start: new Date(Date.now() - 7200000).toISOString(),
-      end: new Date().toISOString(),
-    },
-    entities: [
-      { name: 'Geneva', type: 'location', mentions: 67 },
-      { name: 'UN Council', type: 'organization', mentions: 45 },
-    ],
-  },
-];
+interface HeatmapPoint {
+  key: string;
+  lat: number;
+  lng: number;
+  count: number;
+  intensity: number;
+}
 
-const SAMPLE_MARKERS: MapMarker[] = [
-  { id: 'm1', location: { lat: 50.4501, lng: 30.5234 }, type: 'cluster', count: 847 },
-  { id: 'm2', location: { lat: 46.4825, lng: 30.7233 }, type: 'verified', count: 156 },
-  { id: 'm3', location: { lat: 48.3794, lng: 31.1656 }, type: 'unverified', count: 89 },
-  { id: 'm4', location: { lat: 51.5074, lng: -0.1278 }, type: 'media', count: 234 },
-];
+interface CountryData {
+  countryCode: string;
+  count: number;
+  intensity: number;
+  meetsThreshold: boolean;
+}
+
+interface RelationshipGeoJSON {
+  type: 'FeatureCollection';
+  features: Array<{
+    type: 'Feature';
+    geometry: {
+      type: 'LineString';
+      coordinates: [[number, number], [number, number]];
+    };
+    properties: {
+      originCountry: string;
+      destinationCountry: string;
+      count: number;
+    };
+  }>;
+}
 
 export default function Dashboard() {
   const [state, setState] = useState<DashboardState>({
@@ -79,24 +47,169 @@ export default function Dashboard() {
     isLive: true,
   });
 
+  const [allTweets, setAllTweets] = useState<Tweet[]>([]);
   const [narratives, setNarratives] = useState<NarrativeCluster[]>([]);
   const [markers, setMarkers] = useState<MapMarker[]>([]);
+  const [heatmapData, setHeatmapData] = useState<HeatmapPoint[]>([]);
+  const [countryData, setCountryData] = useState<CountryData[]>([]);
+  const [relationshipData, setRelationshipData] = useState<RelationshipGeoJSON | null>(null);
   const [isAnalyzing, setIsAnalyzing] = useState(false);
+  const [error, setError] = useState<string | null>(null);
 
-  const handleAddKeyword = useCallback((keyword: string) => {
-    if (!state.activeKeywords.includes(keyword)) {
-      setState(prev => ({
-        ...prev,
-        activeKeywords: [...prev.activeKeywords, keyword],
-      }));
+  // Claims state
+  const [claimsData, setClaimsData] = useState<ClaimExtractionResult | null>(null);
+  const [isClaimsLoading, setIsClaimsLoading] = useState(false);
 
-      // Simulate loading narratives (replace with real API call)
-      setIsAnalyzing(true);
-      setTimeout(() => {
-        setNarratives(SAMPLE_NARRATIVES);
-        setMarkers(SAMPLE_MARKERS);
+  // Entity state
+  const [entityData, setEntityData] = useState<EntityExtractionResult | null>(null);
+  const [isEntityLoading, setIsEntityLoading] = useState(false);
+
+  // Comparison state
+  const [comparisonData, setComparisonData] = useState<NarrativeComparisonResult | null>(null);
+  const [isComparisonLoading, setIsComparisonLoading] = useState(false);
+
+  // Time slider state
+  const [timeWindow, setTimeWindow] = useState<number>(Date.now());
+
+  // Playback state
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackSpeed, setPlaybackSpeed] = useState(1);
+  const playbackRef = useRef<NodeJS.Timeout | null>(null);
+
+  // Calculate time bounds from tweets
+  const { minTime, maxTime } = useMemo(() => {
+    if (allTweets.length === 0) return { minTime: Date.now() - 86400000, maxTime: Date.now() };
+    const times = allTweets.map(t => new Date(t.timestamp).getTime());
+    return {
+      minTime: Math.min(...times),
+      maxTime: Math.max(...times),
+    };
+  }, [allTweets]);
+
+  // Filter tweets by time window
+  const filteredTweets = useMemo(() => {
+    return allTweets.filter(t => new Date(t.timestamp).getTime() <= timeWindow);
+  }, [allTweets, timeWindow]);
+
+  // Playback effect - auto-advance time when playing
+  useEffect(() => {
+    if (isPlaying && allTweets.length > 0) {
+      const timeRange = maxTime - minTime;
+      // Complete playback in ~30 seconds at 1x speed
+      const stepSize = (timeRange / 300) * playbackSpeed;
+      const intervalMs = 100; // Update every 100ms for smooth animation
+
+      playbackRef.current = setInterval(() => {
+        setTimeWindow((prev) => {
+          const next = prev + stepSize;
+          if (next >= maxTime) {
+            // Stop at end
+            setIsPlaying(false);
+            return maxTime;
+          }
+          return next;
+        });
+      }, intervalMs);
+
+      return () => {
+        if (playbackRef.current) {
+          clearInterval(playbackRef.current);
+        }
+      };
+    }
+  }, [isPlaying, playbackSpeed, minTime, maxTime, allTweets.length]);
+
+  // Stop playback when analyzing new data
+  useEffect(() => {
+    if (isAnalyzing) {
+      setIsPlaying(false);
+    }
+  }, [isAnalyzing]);
+
+  const handlePlayPause = useCallback(() => {
+    if (!isPlaying && timeWindow >= maxTime) {
+      // Reset to beginning if at end
+      setTimeWindow(minTime);
+    }
+    setIsPlaying((prev) => !prev);
+  }, [isPlaying, timeWindow, maxTime, minTime]);
+
+  const handleSpeedChange = useCallback((speed: number) => {
+    setPlaybackSpeed(speed);
+  }, []);
+
+  const handleAddKeyword = useCallback(async (keyword: string, timeRange: string = '24h') => {
+    if (state.activeKeywords.includes(keyword)) return;
+
+    setState(prev => ({
+      ...prev,
+      activeKeywords: [...prev.activeKeywords, keyword],
+    }));
+
+    setIsAnalyzing(true);
+    setError(null);
+
+    try {
+      const searchResponse = await fetch(`/api/search?query=${encodeURIComponent(keyword)}&maxResults=500&timeRange=${timeRange}`);
+
+      if (!searchResponse.ok) {
+        const errorData = await searchResponse.json();
+        throw new Error(errorData.error || 'Search failed');
+      }
+
+      const searchData = await searchResponse.json();
+      const tweets: Tweet[] = searchData.tweets;
+
+      if (tweets.length === 0) {
+        setAllTweets([]);
+        setNarratives([]);
+        setMarkers([]);
+        setHeatmapData([]);
+        setCountryData([]);
+        setRelationshipData(null);
         setIsAnalyzing(false);
-      }, 1500);
+        return;
+      }
+
+      // Store all tweets for time filtering
+      setAllTweets(tweets);
+      
+      // Calculate time bounds for the new tweets
+      const times = tweets.map((t: Tweet) => new Date(t.timestamp).getTime());
+      const newMinTime = Math.min(...times);
+      const newMaxTime = Math.max(...times);
+      
+      // Start at the beginning for playback experience
+      setTimeWindow(newMinTime);
+
+      // Set map data from search
+      setHeatmapData(searchData.heatmapData || []);
+      setCountryData(searchData.countryData || []);
+      setRelationshipData(searchData.relationshipData || null);
+
+      // Analyze tweets with Grok
+      const analyzeResponse = await fetch('/api/analyze', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ tweets, query: keyword }),
+      });
+
+      if (!analyzeResponse.ok) {
+        const errorData = await analyzeResponse.json();
+        throw new Error(errorData.error || 'Analysis failed');
+      }
+
+      const analysisData = await analyzeResponse.json();
+      setNarratives(analysisData.narratives || []);
+      setMarkers(analysisData.markers || []);
+
+    } catch (err) {
+      console.error('Search/Analysis error:', err);
+      setError(err instanceof Error ? err.message : 'An error occurred');
+      setNarratives([]);
+      setMarkers([]);
+    } finally {
+      setIsAnalyzing(false);
     }
   }, [state.activeKeywords]);
 
@@ -107,8 +220,13 @@ export default function Dashboard() {
     }));
 
     if (state.activeKeywords.length <= 1) {
+      setAllTweets([]);
       setNarratives([]);
       setMarkers([]);
+      setHeatmapData([]);
+      setCountryData([]);
+      setRelationshipData(null);
+      setError(null);
     }
   }, [state.activeKeywords]);
 
@@ -127,9 +245,103 @@ export default function Dashboard() {
     }));
   }, []);
 
-  const handleViewModeChange = useCallback((mode: 'map' | 'graph') => {
+  const handleViewModeChange = useCallback((mode: 'map' | 'graph' | 'media' | 'network' | 'claims' | 'entities' | 'compare') => {
     setState(prev => ({ ...prev, viewMode: mode }));
   }, []);
+
+  const handleExtractClaims = useCallback(async () => {
+    if (allTweets.length === 0 || state.activeKeywords.length === 0) return;
+
+    setIsClaimsLoading(true);
+    try {
+      const response = await fetch('/api/claims', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tweets: allTweets,
+          topic: state.activeKeywords.join(', '),
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to extract claims');
+      }
+
+      const claims = await response.json();
+      setClaimsData(claims);
+    } catch (err) {
+      console.error('Claim extraction error:', err);
+      setError(err instanceof Error ? err.message : 'Failed to extract claims');
+    } finally {
+      setIsClaimsLoading(false);
+    }
+  }, [allTweets, state.activeKeywords]);
+
+  // Clear analysis data when keywords change
+  useEffect(() => {
+    setClaimsData(null);
+    setEntityData(null);
+    setComparisonData(null);
+  }, [state.activeKeywords]);
+
+  const handleExtractEntities = useCallback(async () => {
+    if (allTweets.length === 0 || state.activeKeywords.length === 0) return;
+
+    setIsEntityLoading(true);
+    try {
+      const response = await fetch('/api/entities', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tweets: allTweets,
+          topic: state.activeKeywords.join(', '),
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to extract entities');
+      }
+
+      const entities = await response.json();
+      setEntityData(entities);
+    } catch (err) {
+      console.error('Entity extraction error:', err);
+      setError(err instanceof Error ? err.message : 'Failed to extract entities');
+    } finally {
+      setIsEntityLoading(false);
+    }
+  }, [allTweets, state.activeKeywords]);
+
+  const handleCompareNarratives = useCallback(async () => {
+    if (allTweets.length === 0 || state.activeKeywords.length === 0) return;
+
+    setIsComparisonLoading(true);
+    try {
+      const response = await fetch('/api/compare', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          tweets: allTweets,
+          topic: state.activeKeywords.join(', '),
+        }),
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json();
+        throw new Error(errorData.error || 'Failed to compare narratives');
+      }
+
+      const comparison = await response.json();
+      setComparisonData(comparison);
+    } catch (err) {
+      console.error('Narrative comparison error:', err);
+      setError(err instanceof Error ? err.message : 'Failed to compare narratives');
+    } finally {
+      setIsComparisonLoading(false);
+    }
+  }, [allTweets, state.activeKeywords]);
 
   const handleToggleLive = useCallback(() => {
     setState(prev => ({ ...prev, isLive: !prev.isLive }));
@@ -140,6 +352,10 @@ export default function Dashboard() {
       handleSelectNarrative(marker.narrative);
     }
   }, [handleSelectNarrative]);
+
+  const handleTimeChange = useCallback((time: number) => {
+    setTimeWindow(time);
+  }, []);
 
   return (
     <main className="dashboard">
@@ -152,14 +368,43 @@ export default function Dashboard() {
         onSelectNarrative={handleSelectNarrative}
         isLive={state.isLive}
         onToggleLive={handleToggleLive}
+        isLoading={isAnalyzing}
       />
 
       <CenterView
         viewMode={state.viewMode}
         onViewModeChange={handleViewModeChange}
         markers={markers}
+        heatmapData={heatmapData}
+        countryData={countryData}
+        relationshipData={relationshipData}
         selectedNarrative={state.selectedNarrative}
         onMarkerClick={handleMarkerClick}
+        isLoading={isAnalyzing}
+        error={error}
+        timeWindow={timeWindow}
+        minTime={minTime}
+        maxTime={maxTime}
+        onTimeChange={handleTimeChange}
+        tweetCount={filteredTweets.length}
+        totalTweetCount={allTweets.length}
+        allTweets={allTweets}
+        narratives={narratives}
+        isPlaying={isPlaying}
+        onPlayPause={handlePlayPause}
+        playbackSpeed={playbackSpeed}
+        onSpeedChange={handleSpeedChange}
+        claimsData={claimsData}
+        isClaimsLoading={isClaimsLoading}
+        onExtractClaims={handleExtractClaims}
+        onTweetSelect={(tweet: Tweet) => handleSelectTweet(tweet as AnalyzedTweet)}
+        currentKeyword={state.activeKeywords[0] || ''}
+        entityData={entityData}
+        isEntityLoading={isEntityLoading}
+        onExtractEntities={handleExtractEntities}
+        comparisonData={comparisonData}
+        isComparisonLoading={isComparisonLoading}
+        onCompareNarratives={handleCompareNarratives}
       />
 
       <RightPane

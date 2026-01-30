@@ -24,9 +24,13 @@ export interface Tweet {
   isVerified: boolean;
   location?: string;
   mediaUrls?: string[];
+  profileImageUrl?: string;
   retweetCount: number;
   likeCount: number;
   replyCount: number;
+  // Network graph fields
+  referencedTweetId?: string;
+  referenceType?: 'retweet' | 'quote' | 'reply';
 }
 
 export interface AnalyzedTweet extends Tweet {
@@ -44,7 +48,7 @@ export interface TweetAnalysis {
   claimMarkers: string[];
 }
 
-export type NarrativeCategory = 
+export type NarrativeCategory =
   | 'breaking_news'
   | 'speculation'
   | 'official_statement'
@@ -121,6 +125,6 @@ export interface DashboardState {
   activeKeywords: string[];
   selectedNarrative: NarrativeCluster | null;
   selectedTweet: AnalyzedTweet | null;
-  viewMode: 'map' | 'graph';
+  viewMode: 'map' | 'graph' | 'media' | 'network' | 'claims' | 'entities' | 'compare';
   isLive: boolean;
 }
